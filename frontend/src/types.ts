@@ -9,6 +9,8 @@ export interface Tender {
   required_challenge_bond_gen: number;
   bid_deadline: number;
   challenge_deadline: number;
+  bid_close_epoch?: number;
+  challenge_deadline_epoch?: number;
   created_at: number;
   status: string;
   winning_bid_id: number;
@@ -20,8 +22,10 @@ export interface Tender {
   award_band: string;
   buyer_approved: boolean;
   vendor_approved: boolean;
-  buyer_bps: number;
-  vendor_bps: number;
+  buyer_bid_id?: number;
+  vendor_bid_id?: number;
+  buyer_agreed_tpt?: number;
+  vendor_agreed_tpt?: number;
 }
 
 export interface Bid {
@@ -38,15 +42,22 @@ export interface Bid {
   supports_rfp_criteria: boolean;
   quantized_compliance_bps: number;
   award_band: string;
+  last_audit_band?: string;
   slash_amount: number;
   status: string;
   summary: string;
+  has_challenge?: boolean;
   challenger: string;
   challenge_bond_gen: number;
   challenge_reason: string;
   counter_evidence_url: string;
   challenged_at: number;
+  challenge_deadline?: number;
+  challenge_status?: string;
+  last_challenge_band?: string;
   adjudicated: boolean;
+  bond_settled?: boolean;
+  challenge_bond_settled?: boolean;
 }
 
 export interface TokenMetadata {
@@ -63,5 +74,6 @@ export interface NativeCustodySummary {
   active_bid_bonds: number;
   active_challenge_bonds: number;
   total_refundable_balances: number;
+  treasury_reserve?: number;
   conservation_ok: boolean;
 }

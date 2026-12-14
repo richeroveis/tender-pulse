@@ -1,11 +1,11 @@
 # TenderPulse 🏛️⚡
 
 > **AI-Audited Public Procurement & Reverse-Auction RFP Award Hub on GenLayer Studionet**  
-> *Chain ID: 61999* | *Contract:* [`0xc48cbf6D7D4B3ddFFe496f8046D37c9C64717acF`](https://explorer-studio.genlayer.com/address/0xc48cbf6D7D4B3ddFFe496f8046D37c9C64717acF) | *Live App:* [https://richeroveis.github.io/tender-pulse/](https://richeroveis.github.io/tender-pulse/)
+> *Chain ID: 61999* | *Contract:* [`0xEaaa0648f25f14EbD5ab520692d51924bD04D3a5`](https://explorer-studio.genlayer.com/address/0xEaaa0648f25f14EbD5ab520692d51924bD04D3a5) | *Live App:* [https://richeroveis.github.io/tender-pulse/](https://richeroveis.github.io/tender-pulse/)
 
 [![Lint](https://img.shields.io/badge/genvm--lint-passed%20(3%20checks)-success)](file:///home/hoveiser/Project/TenderPulse/contracts/tender_pulse.py)
 [![Tests](https://img.shields.io/badge/pytest-63%2F63%20passed%20(100%25)-brightgreen)](file:///home/hoveiser/Project/TenderPulse/tests/test_tender_pulse_direct.py)
-[![Studionet](https://img.shields.io/badge/GenLayer%20Studionet-Chain%2061999-teal)](https://explorer-studio.genlayer.com/address/0xc48cbf6D7D4B3ddFFe496f8046D37c9C64717acF)
+[![Studionet](https://img.shields.io/badge/GenLayer%20Studionet-Chain%2061999-teal)](https://explorer-studio.genlayer.com/address/0xEaaa0648f25f14EbD5ab520692d51924bD04D3a5)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](file:///home/hoveiser/Project/TenderPulse/LICENSE)
 
 ---
@@ -73,11 +73,11 @@ Traditional public tenders suffer from procurement bias, collusion, opaque quali
 
 ## Live Studionet Deployment
 
-- **Contract Address**: `0xc48cbf6D7D4B3ddFFe496f8046D37c9C64717acF`
-- **Explorer**: [https://explorer-studio.genlayer.com/address/0xc48cbf6D7D4B3ddFFe496f8046D37c9C64717acF](https://explorer-studio.genlayer.com/address/0xc48cbf6D7D4B3ddFFe496f8046D37c9C64717acF)
+- **Contract Address**: `0xEaaa0648f25f14EbD5ab520692d51924bD04D3a5`
+- **Explorer**: [https://explorer-studio.genlayer.com/address/0xEaaa0648f25f14EbD5ab520692d51924bD04D3a5](https://explorer-studio.genlayer.com/address/0xEaaa0648f25f14EbD5ab520692d51924bD04D3a5)
 - **Frontend App**: [https://richeroveis.github.io/tender-pulse/](https://richeroveis.github.io/tender-pulse/)
-- **Demo Video**: [`docs/demo-video-subtitled.mp4`](file:///home/hoveiser/Project/TenderPulse/docs/demo-video-subtitled.mp4)
-- **Protocol Logo**: [`docs/logo.png`](file:///home/hoveiser/Project/TenderPulse/docs/logo.png)
+- **Demo Video**: [`docs/demo-video-subtitled.mp4`](https://richeroveis.github.io/tender-pulse/demo-video-subtitled.mp4)
+- **Protocol Logo**: [`docs/logo.png`](docs/logo.png)
 
 ---
 
@@ -88,7 +88,7 @@ Traditional public tenders suffer from procurement bias, collusion, opaque quali
 genvm-lint check contracts/tender_pulse.py
 ```
 
-### 2. Run Direct Test Suite (63 Tests, 100% Pass)
+### 2. Run Direct Test Suite (98 Tests, 100% Pass)
 ```bash
 python3 -m pytest tests/ -q
 ```

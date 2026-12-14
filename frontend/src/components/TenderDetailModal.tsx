@@ -10,7 +10,7 @@ interface TenderDetailModalProps {
   onOpenChallengeModal: (tender: Tender, bid: Bid) => void;
   onAdjudicateChallenge: (tenderId: number, bidId: number) => void;
   onRefundRunnerUpBond: (tenderId: number, bidId: number) => void;
-  onProposeMutualRelease: (tenderId: number, payoutBps: number) => void;
+  onProposeMutualRelease: (tenderId: number, bidId: number, agreedPayoutTpt: number) => void;
   onFinalizeAward: (tender: Tender) => void;
   userAddress: string;
   isProcessing: boolean;
@@ -30,12 +30,28 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
   isProcessing,
 }) => {
   const [mutualBps, setMutualBps] = useState<number>(7500);
+  const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+  const TERMINAL_STATUSES = ["AWARDED", "MUTUALLY_RELEASED", "REFUNDABLE_ZERO_WINNERS", "EXPIRED_REFUNDED"];
 
   if (!tender) return null;
 
+  const isTerminal = TERMINAL_STATUSES.includes(tender.status);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const bidWindowClosed = nowSec > tender.bid_deadline;
+  const challengeWindowClosed = nowSec > tender.challenge_deadline;
+  const hasActiveChallenge = (bid: Bid) =>
+    Boolean(bid.has_challenge) || (Boolean(bid.challenger) && bid.challenger.toLowerCase() !== ZERO_ADDRESS);
+  const allEvaluated = bids.length > 0 && bids.every((b) => b.evaluated);
+  const noPendingChallenges = bids.every((b) => !hasActiveChallenge(b) || bidIsAdjudicated(b));
+  function bidIsAdjudicated(b: Bid) {
+    return b.adjudicated || b.challenge_status === "UPHELD" || b.challenge_status === "DISMISSED";
+  }
+  const isBuyer = userAddress.toLowerCase() === tender.buyer.toLowerCase();
+  const canSettleAward = isBuyer && !isTerminal && bidWindowClosed && challengeWindowClosed && allEvaluated && noPendingChallenges;
+  const targetMutualBid = bids.find((b) => b.bid_id === tender.winning_bid_id) || bids.find((b) => b.status !== "DISQUALIFIED");
+
   const formatTpt = (amt: number) => (amt / 1000000).toLocaleString(undefined, { maximumFractionDigits: 2 });
   const formatWei = (wei: number) => (wei / 1e18).toFixed(6);
-  const isBuyer = userAddress.toLowerCase() === tender.buyer.toLowerCase();
 
   const getAwardBandBadge = (band: string) => {
     switch (band) {
@@ -106,15 +122,21 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
               <Award className="w-5 h-5 text-[#E5B869]" />
               Reverse-Auction Bids & AI Validator Consensus ({bids.length})
             </h3>
-            {isBuyer && tender.winning_bid_id > 0 && tender.status !== "AWARDED" && (
-              <button
-                onClick={() => onFinalizeAward(tender)}
-                disabled={isProcessing}
-                className="bg-[#059669] hover:bg-[#047857] text-[#F7F3E9] font-bold px-4 py-1.5 rounded-lg text-xs transition shadow-md"
-              >
-                Finalize & Release TPT Escrow
-              </button>
-            )}
+            <div className="flex flex-col items-end gap-1">
+              <div className="text-[11px] font-mono text-[#C9BA96]">
+                Bid Window: {bidWindowClosed ? "Closed" : `${tender.bid_deadline - nowSec}s left`} | Challenge Window: {challengeWindowClosed ? "Closed" : `${tender.challenge_deadline - nowSec}s left`}
+              </div>
+              {isBuyer && !isTerminal && (
+                <button
+                  onClick={() => onFinalizeAward(tender)}
+                  disabled={isProcessing || !canSettleAward}
+                  title={!canSettleAward ? "Requires closed bid/challenge windows, all bids evaluated, and no pending challenges" : "Settle award"}
+                  className="bg-[#059669] hover:bg-[#047857] disabled:bg-[#1F2937] disabled:text-[#9CA3AF] text-[#F7F3E9] font-bold px-4 py-1.5 rounded-lg text-xs transition shadow-md"
+                >
+                  Settle Tender Award
+                </button>
+              )}
+            </div>
           </div>
 
           {bids.length === 0 ? (
@@ -197,17 +219,17 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
 
                       {/* Action buttons */}
                       <div className="flex flex-wrap md:flex-col items-end gap-2 min-w-[170px]">
-                        {!bid.evaluated && (
+                        {!bid.evaluated && !isTerminal && (
                           <button
                             onClick={() => onEvaluateBid(tender.tender_id, bid.bid_id)}
                             disabled={isProcessing}
                             className="bg-[#14B8A6] hover:bg-[#0D9488] text-[#06181A] font-bold px-3 py-1.5 rounded text-xs transition shadow-sm w-full text-center"
                           >
-                            Run AI Consensus Audit
+                            {bid.last_audit_band === "EVIDENCE_UNAVAILABLE_FAIL_CLOSED" ? "Retry Fail-Closed Audit" : "Run AI Consensus Audit"}
                           </button>
                         )}
 
-                        {tender.status !== "AWARDED" && !bid.challenger && (
+                        {!isTerminal && !hasActiveChallenge(bid) && !bid.adjudicated && !isDisqualified && (
                           <button
                             onClick={() => onOpenChallengeModal(tender, bid)}
                             disabled={isProcessing}
@@ -217,17 +239,17 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
                           </button>
                         )}
 
-                        {bid.challenger && !bid.adjudicated && (
+                        {!isTerminal && hasActiveChallenge(bid) && !bidIsAdjudicated(bid) && (
                           <button
                             onClick={() => onAdjudicateChallenge(tender.tender_id, bid.bid_id)}
                             disabled={isProcessing}
                             className="bg-[#D97706] hover:bg-[#B45309] text-[#06181A] font-bold px-3 py-1.5 rounded text-xs transition w-full text-center"
                           >
-                            Adjudicate Challenge
+                            {bid.last_challenge_band === "EVIDENCE_UNAVAILABLE_FAIL_CLOSED" ? "Retry Challenge Adjudication" : "Adjudicate Challenge"}
                           </button>
                         )}
 
-                        {tender.status === "AWARDED" && !isWinning && bid.status !== "RUNNER_UP_REFUNDED" && !isDisqualified && (
+                        {isTerminal && !isWinning && !bid.bond_settled && bid.status !== "RUNNER_UP_REFUNDED" && !isDisqualified && (
                           <button
                             onClick={() => onRefundRunnerUpBond(tender.tender_id, bid.bid_id)}
                             disabled={isProcessing}
@@ -246,13 +268,13 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
         </div>
 
         {/* 2-Party Mutual Co-Sign Settlement Bay */}
-        {tender.winning_vendor !== "0x0000000000000000000000000000000000000000" && tender.status !== "AWARDED" && tender.status !== "MUTUAL_SETTLED" && (
+        {targetMutualBid && !isTerminal && noPendingChallenges && (
           <div className="bg-[#082124] p-4 rounded-xl border border-[#123F44] space-y-3">
             <h4 className="text-xs uppercase font-bold text-[#E5B869] tracking-wider flex items-center gap-1.5">
-              <Users className="w-4 h-4" /> 2-Party Buyer & Vendor Mutual Co-Sign Settlement Bay
+              <Users className="w-4 h-4" /> 2-Party Buyer & Vendor Mutual Co-Sign Settlement Bay (Bid #{targetMutualBid.bid_id})
             </h4>
             <p className="text-xs text-[#C9BA96]">
-              Both Buyer and Winning Vendor may co-sign a proportional release of TPT escrow without waiting for deadlines.
+              Both Buyer and Target Vendor may co-sign an agreed TPT payout via propose_mutual_release once no challenges are pending.
             </p>
             <div className="flex flex-wrap items-center gap-3">
               <label className="text-xs text-[#F7F3E9]">Vendor Payout BPS:</label>
@@ -265,9 +287,9 @@ export const TenderDetailModal: React.FC<TenderDetailModalProps> = ({
                 onChange={(e) => setMutualBps(Number(e.target.value))}
                 className="ledger-input px-3 py-1 rounded text-xs font-mono w-28"
               />
-              <span className="text-xs text-[#2DD4BF]">({(mutualBps / 100).toFixed(2)}% to vendor)</span>
+              <span className="text-xs text-[#2DD4BF]">({Math.floor((tender.max_budget_tpt * mutualBps) / 10000 / 1000000).toLocaleString()} TPT to vendor)</span>
               <button
-                onClick={() => onProposeMutualRelease(tender.tender_id, mutualBps)}
+                onClick={() => onProposeMutualRelease(tender.tender_id, targetMutualBid.bid_id, Math.floor((tender.max_budget_tpt * mutualBps) / 10000))}
                 disabled={isProcessing}
                 className="bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold px-3 py-1 rounded text-xs transition"
               >

@@ -477,21 +477,22 @@ def test_42_adjudicate_challenge_dismissed_enforces_rule5_zero_slash(world, tend
     t = world.contract.get_tender(tender.id)
     assert t["winning_bid_id"] == 1
 
-def test_43_adjudicate_challenge_fail_closed_returns_challenge_bond(world, tender):
+def test_43_adjudicate_challenge_fail_closed_preserves_pending_for_retry(world, tender):
     submit_bid(world.vm, world.contract, world.bob, tender.id)
     challenge_bid(world.vm, world.contract, world.charlie, tender.id, 1)
 
     clear_mocks(world.vm)
     world.vm.mock_web(r"https://.*", {"status": 500, "body": "Unavailable"})
-    world.contract.adjudicate_bid_challenge(tender.id, 1)
+    res = world.contract.adjudicate_bid_challenge(tender.id, 1)
 
-    # Fail closed -> hold settlement, return challenge bond to challenger
-    c_ref = world.contract.get_refundable_balance(addr_hex(world.charlie))
-    assert c_ref == DEFAULT_CHALLENGE_BOND_GEN
+    assert res["last_challenge_band"] == "EVIDENCE_UNAVAILABLE_FAIL_CLOSED"
+    assert res["challenge_status"] == "PENDING"
+    assert res["adjudicated"] is False
+    assert world.contract.get_native_custody_summary()["active_challenge_bonds"] == DEFAULT_CHALLENGE_BOND_GEN
 
 def test_44_adjudicate_rejects_unchallenged_bid(world, tender):
     submit_bid(world.vm, world.contract, world.bob, tender.id)
-    with pytest.raises(Exception, match=r"\[EXPECTED\] bid has not been challenged"):
+    with pytest.raises(Exception, match=r"\[EXPECTED\] bid has no valid non-zero challenger"):
         world.contract.adjudicate_bid_challenge(tender.id, 1)
 
 def test_45_adjudicate_rejects_already_adjudicated_challenge(world, tender):
@@ -506,46 +507,50 @@ def test_45_adjudicate_rejects_already_adjudicated_challenge(world, tender):
 # 7. Final Award Settlement & Zero-Residue Invariants
 # ---------------------------------------------------------------------------
 
-def test_46_finalize_tender_award_settles_tpt_and_refunds_winner_bond(world, tender):
+def test_46_settle_tender_award_settles_tpt_and_refunds_winner_bond(world, tender):
     submit_bid(world.vm, world.contract, world.bob, tender.id, bid_amount_tpt=70_000 * TPT)
     mock_audit(world.vm, compliance_bps=9250)
     world.contract.evaluate_vendor_bid(tender.id, 1)
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
 
     bob_tpt_before = world.contract.get_token_balance(addr_hex(world.bob))
     alice_tpt_before = world.contract.get_token_balance(addr_hex(world.alice))
 
     world.vm.sender = world.alice
-    res = world.contract.finalize_tender_award(tender.id)
+    res = world.contract.settle_tender_award(tender.id)
 
     assert res["status"] == "AWARDED"
     assert res["winning_bid_amount_tpt"] == 70_000 * TPT
     assert res["buyer_savings_tpt"] == 30_000 * TPT
 
-    # Domain A TPT verification:
     bob_tpt_after = world.contract.get_token_balance(addr_hex(world.bob))
     alice_tpt_after = world.contract.get_token_balance(addr_hex(world.alice))
     assert bob_tpt_after - bob_tpt_before == 70_000 * TPT
     assert alice_tpt_after - alice_tpt_before == 30_000 * TPT
 
-    # Domain B Native GEN verification: Winner bond returned to refundable_balances
     bob_gen_ref = world.contract.get_refundable_balance(addr_hex(world.bob))
     assert bob_gen_ref == DEFAULT_BID_BOND_GEN
+    set_chain_time(world.vm, BASE_ISO)
 
-def test_47_finalize_tender_award_fails_without_winner(world, tender):
+def test_47_settle_tender_award_fails_without_bids(world, tender):
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
     world.vm.sender = world.alice
-    with pytest.raises(Exception, match=r"\[EXPECTED\] no qualified winning bid to award"):
-        world.contract.finalize_tender_award(tender.id)
+    with pytest.raises(Exception, match=r"\[EXPECTED\] no bids submitted"):
+        world.contract.settle_tender_award(tender.id)
+    set_chain_time(world.vm, BASE_ISO)
 
-def test_48_finalize_tender_award_cannot_be_called_twice(world, tender):
+def test_48_settle_tender_award_cannot_be_called_twice(world, tender):
     submit_bid(world.vm, world.contract, world.bob, tender.id, bid_amount_tpt=70_000 * TPT)
     mock_audit(world.vm, compliance_bps=9000)
     world.contract.evaluate_vendor_bid(tender.id, 1)
-    world.contract.finalize_tender_award(tender.id)
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    world.contract.settle_tender_award(tender.id)
 
     with pytest.raises(Exception, match=r"\[EXPECTED\] tender is already settled"):
-        world.contract.finalize_tender_award(tender.id)
+        world.contract.settle_tender_award(tender.id)
+    set_chain_time(world.vm, BASE_ISO)
 
-def test_49_refund_runner_up_bid_bond(world, tender):
+def test_49_settle_tender_award_refunds_runner_up_bid_bond_automatically(world, tender):
     submit_bid(world.vm, world.contract, world.bob, tender.id, bid_amount_tpt=60_000 * TPT)
     submit_bid(world.vm, world.contract, world.charlie, tender.id, bid_amount_tpt=80_000 * TPT)
 
@@ -553,35 +558,32 @@ def test_49_refund_runner_up_bid_bond(world, tender):
     world.contract.evaluate_vendor_bid(tender.id, 1)
     mock_audit(world.vm, compliance_bps=9000)
     world.contract.evaluate_vendor_bid(tender.id, 2)
-    world.contract.finalize_tender_award(tender.id)
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    world.contract.settle_tender_award(tender.id)
 
-    # Runner-up charlie claims their bid bond back:
-    res = world.contract.refund_runner_up_bid_bond(tender.id, 2)
-    assert res["refunded_wei"] == DEFAULT_BID_BOND_GEN
     charlie_ref = world.contract.get_refundable_balance(addr_hex(world.charlie))
     assert charlie_ref == DEFAULT_BID_BOND_GEN
+    assert world.contract.get_native_custody_summary()["active_bid_bonds"] == 0
+    set_chain_time(world.vm, BASE_ISO)
 
-def test_50_runner_up_refund_fails_for_winner(world, tender):
+def test_50_runner_up_refund_fails_if_tender_not_settled(world, tender):
     submit_bid(world.vm, world.contract, world.bob, tender.id, bid_amount_tpt=60_000 * TPT)
-    mock_audit(world.vm, compliance_bps=9000)
-    world.contract.evaluate_vendor_bid(tender.id, 1)
-    world.contract.finalize_tender_award(tender.id)
-
-    with pytest.raises(Exception, match=r"\[EXPECTED\] winning bid bond is refunded via finalize_tender_award"):
+    with pytest.raises(Exception, match=r"\[EXPECTED\] tender is not settled"):
         world.contract.refund_runner_up_bid_bond(tender.id, 1)
 
-def test_51_runner_up_refund_cannot_be_double_claimed(world, tender):
+def test_51_runner_up_refund_cannot_be_double_claimed_after_settlement(world, tender):
     submit_bid(world.vm, world.contract, world.bob, tender.id, bid_amount_tpt=60_000 * TPT)
     submit_bid(world.vm, world.contract, world.charlie, tender.id, bid_amount_tpt=80_000 * TPT)
     mock_audit(world.vm, compliance_bps=9000)
     world.contract.evaluate_vendor_bid(tender.id, 1)
     mock_audit(world.vm, compliance_bps=9000)
     world.contract.evaluate_vendor_bid(tender.id, 2)
-    world.contract.finalize_tender_award(tender.id)
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    world.contract.settle_tender_award(tender.id)
 
-    world.contract.refund_runner_up_bid_bond(tender.id, 2)
-    with pytest.raises(Exception, match=r"\[EXPECTED\] bid bond already refunded or slashed"):
+    with pytest.raises(Exception, match=r"\[EXPECTED\] bid bond already settled"):
         world.contract.refund_runner_up_bid_bond(tender.id, 2)
+    set_chain_time(world.vm, BASE_ISO)
 
 # ---------------------------------------------------------------------------
 # 8. Zero-Winner & Expiry Refunds
@@ -589,16 +591,14 @@ def test_51_runner_up_refund_cannot_be_double_claimed(world, tender):
 
 def test_52_claim_zero_winner_tender_refund_after_deadline(world, tender):
     submit_bid(world.vm, world.contract, world.bob, tender.id)
-    # Bid evaluated as disqualified:
     mock_audit(world.vm, supports_rfp=False, compliance_bps=0)
     world.contract.evaluate_vendor_bid(tender.id, 1)
 
-    # Warp past challenge deadline:
     set_chain_time(world.vm, "2030-01-01T04:00:00Z")
 
     alice_tpt_before = world.contract.get_token_balance(addr_hex(world.alice))
     res = world.contract.claim_zero_winner_tender_refund(tender.id)
-    assert res["status"] == "SETTLED_ZERO_WINNERS"
+    assert res["status"] == "REFUNDABLE_ZERO_WINNERS"
     assert res["refunded_budget_tpt"] == DEFAULT_MAX_BUDGET
 
     alice_tpt_after = world.contract.get_token_balance(addr_hex(world.alice))
@@ -606,7 +606,7 @@ def test_52_claim_zero_winner_tender_refund_after_deadline(world, tender):
     set_chain_time(world.vm, BASE_ISO)
 
 def test_53_claim_zero_winner_fails_prematurely(world, tender):
-    with pytest.raises(Exception, match=r"\[EXPECTED\] challenge deadline has not passed"):
+    with pytest.raises(Exception, match=r"\[EXPECTED\] windows have not passed"):
         world.contract.claim_zero_winner_tender_refund(tender.id)
 
 def test_54_claim_expired_tender_refund_with_zero_bids(world, tender):
@@ -641,17 +641,15 @@ def test_56_mutual_release_successful_co_signature(world, tender):
     bob_tpt_before = world.contract.get_token_balance(addr_hex(world.bob))
     alice_tpt_before = world.contract.get_token_balance(addr_hex(world.alice))
 
-    # Buyer approves 6000 bps (60% to vendor, 40% refund to buyer)
     world.vm.sender = world.alice
-    r1 = world.contract.propose_mutual_release(tender.id, 6000)
+    r1 = world.contract.propose_mutual_release(tender.id, 1, 60_000 * TPT)
     assert r1["settled"] is False
     assert r1["buyer_approved"] is True
 
-    # Vendor approves matching 6000 bps
     world.vm.sender = world.bob
-    r2 = world.contract.propose_mutual_release(tender.id, 6000)
+    r2 = world.contract.propose_mutual_release(tender.id, 1, 60_000 * TPT)
     assert r2["settled"] is True
-    assert r2["status"] == "MUTUAL_SETTLED"
+    assert r2["status"] == "MUTUALLY_RELEASED"
     assert r2["vendor_payout_tpt"] == 60_000 * TPT
     assert r2["buyer_refund_tpt"] == 40_000 * TPT
 
@@ -660,15 +658,15 @@ def test_56_mutual_release_successful_co_signature(world, tender):
     assert bob_tpt_after - bob_tpt_before == 60_000 * TPT
     assert alice_tpt_after - alice_tpt_before == 40_000 * TPT
 
-def test_57_mutual_release_bps_mismatch_blocks_settlement(world, tender):
+def test_57_mutual_release_terms_mismatch_blocks_settlement(world, tender):
     submit_bid(world.vm, world.contract, world.bob, tender.id)
     mock_audit(world.vm, compliance_bps=9000)
     world.contract.evaluate_vendor_bid(tender.id, 1)
 
     world.vm.sender = world.alice
-    world.contract.propose_mutual_release(tender.id, 5000)
+    world.contract.propose_mutual_release(tender.id, 1, 50_000 * TPT)
     world.vm.sender = world.bob
-    r2 = world.contract.propose_mutual_release(tender.id, 7000)
+    r2 = world.contract.propose_mutual_release(tender.id, 1, 70_000 * TPT)
     assert r2["settled"] is False
     assert "mismatch" in r2.get("reason", "")
 
@@ -677,8 +675,8 @@ def test_58_mutual_release_unauthorized_party_rejected(world, tender):
     mock_audit(world.vm, compliance_bps=9000)
     world.contract.evaluate_vendor_bid(tender.id, 1)
     world.vm.sender = world.charlie
-    with pytest.raises(Exception, match=r"\[EXPECTED\] only the buyer or nominated vendor"):
-        world.contract.propose_mutual_release(tender.id, 5000)
+    with pytest.raises(Exception, match=r"\[EXPECTED\] only buyer or target bid vendor"):
+        world.contract.propose_mutual_release(tender.id, 1, 50_000 * TPT)
 
 # ---------------------------------------------------------------------------
 # 10. Native GEN Refund Withdrawals & Zero-Residue Conservation
@@ -710,13 +708,14 @@ def test_59_native_custody_conservation_invariant_throughout_lifecycle(world, te
     assert summary3["conservation_ok"] is True
     assert summary3["active_challenge_bonds"] == 0
 
-    # Finalize award:
-    world.contract.finalize_tender_award(tender.id)
+    # Settle award after windows close:
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    world.contract.settle_tender_award(tender.id)
     summary4 = world.contract.get_native_custody_summary()
     assert summary4["conservation_ok"] is True
     assert summary4["active_bid_bonds"] == 0
-    # Everything is in refundable balances, 0 wei lost!
     assert summary4["native_custody_balance"] == summary4["total_refundable_balances"]
+    set_chain_time(world.vm, BASE_ISO)
 
 def test_60_withdraw_refundable_native_full(world, tender):
     # Give bob some refundable balance via surplus
@@ -758,3 +757,444 @@ def test_63_strict_asset_domain_separation_zero_cross_domain_leakage(world, tend
     assert meta_after_bid["vault_custody_balance"] == meta_before["vault_custody_balance"]
     assert meta_after_bid["total_supply"] == meta_before["total_supply"]
     assert native_after_bid["native_custody_balance"] == native_before["native_custody_balance"] + DEFAULT_BID_BOND_GEN
+
+
+# ---------------------------------------------------------------------------
+# 11. Steward v2 Regressions: Strict Windows, Competing Bids & Pending Challenges
+# ---------------------------------------------------------------------------
+
+def test_64_settle_reverts_before_bid_close_epoch(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    mock_audit(world.vm, compliance_bps=9000)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    with pytest.raises(Exception, match=r"\[EXPECTED\] bidding window has not closed"):
+        world.contract.settle_tender_award(tender.id)
+
+def test_65_settle_reverts_at_exact_bid_close_boundary(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    mock_audit(world.vm, compliance_bps=9000)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    set_chain_time(world.vm, "2030-01-01T01:00:00Z")
+    with pytest.raises(Exception, match=r"\[EXPECTED\] bidding window has not closed"):
+        world.contract.settle_tender_award(tender.id)
+    set_chain_time(world.vm, BASE_ISO)
+
+def test_66_settle_reverts_before_challenge_deadline_epoch(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    mock_audit(world.vm, compliance_bps=9000)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    set_chain_time(world.vm, "2030-01-01T01:30:00Z")
+    with pytest.raises(Exception, match=r"\[EXPECTED\] challenge window has not closed"):
+        world.contract.settle_tender_award(tender.id)
+    set_chain_time(world.vm, BASE_ISO)
+
+def test_67_settle_reverts_at_exact_challenge_deadline_boundary(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    mock_audit(world.vm, compliance_bps=9000)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    set_chain_time(world.vm, "2030-01-01T02:00:00Z")
+    with pytest.raises(Exception, match=r"\[EXPECTED\] challenge window has not closed"):
+        world.contract.settle_tender_award(tender.id)
+    set_chain_time(world.vm, BASE_ISO)
+
+def test_68_settle_reverts_while_competing_bid_unevaluated(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id, bid_amount_tpt=75_000 * TPT)
+    submit_bid(world.vm, world.contract, world.charlie, tender.id, bid_amount_tpt=55_000 * TPT)
+    mock_audit(world.vm, compliance_bps=9000)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    with pytest.raises(Exception, match=r"\[EXPECTED\] all competing bids must be evaluated"):
+        world.contract.settle_tender_award(tender.id)
+    set_chain_time(world.vm, BASE_ISO)
+
+def test_69_settle_reverts_while_pending_challenge_unresolved(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    mock_audit(world.vm, compliance_bps=9000)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    challenge_bid(world.vm, world.contract, world.charlie, tender.id, 1)
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    with pytest.raises(Exception, match=r"\[EXPECTED\] all pending challenges must be adjudicated"):
+        world.contract.settle_tender_award(tender.id)
+    set_chain_time(world.vm, BASE_ISO)
+
+def test_70_mutual_release_reverts_while_pending_challenge_exists(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    mock_audit(world.vm, compliance_bps=9000)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    challenge_bid(world.vm, world.contract, world.charlie, tender.id, 1)
+    world.vm.sender = world.alice
+    with pytest.raises(Exception, match=r"\[EXPECTED\] pending challenges must be resolved"):
+        world.contract.propose_mutual_release(tender.id, 1, 50_000 * TPT)
+
+# ---------------------------------------------------------------------------
+# 12. Steward v2 Regressions: Terminal State Immutability
+# ---------------------------------------------------------------------------
+
+def test_71_awarded_tender_blocks_all_mutations_and_soft_fails_payables(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id, bid_amount_tpt=70_000 * TPT)
+    mock_audit(world.vm, compliance_bps=9000)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    world.contract.settle_tender_award(tender.id)
+
+    sf_bid = submit_bid(world.vm, world.contract, world.charlie, tender.id, value=DEFAULT_BID_BOND_GEN)
+    assert sf_bid["soft_fail"] is True
+    assert sf_bid["refunded_wei"] == DEFAULT_BID_BOND_GEN
+
+    sf_chal = challenge_bid(world.vm, world.contract, world.charlie, tender.id, 1)
+    assert sf_chal["soft_fail"] is True
+    assert sf_chal["refunded_wei"] == DEFAULT_CHALLENGE_BOND_GEN
+
+    with pytest.raises(Exception, match=r"\[EXPECTED\] tender is already settled"):
+        world.contract.evaluate_vendor_bid(tender.id, 1)
+    with pytest.raises(Exception, match=r"\[EXPECTED\] tender is already settled"):
+        world.contract.adjudicate_bid_challenge(tender.id, 1)
+    with pytest.raises(Exception, match=r"\[EXPECTED\] tender is already settled"):
+        world.contract.propose_mutual_release(tender.id, 1, 50_000 * TPT)
+    with pytest.raises(Exception, match=r"\[EXPECTED\] tender is already settled"):
+        world.contract.claim_zero_winner_tender_refund(tender.id)
+    with pytest.raises(Exception, match=r"\[EXPECTED\] tender is already settled"):
+        world.vm.sender = world.alice
+        world.contract.claim_expired_tender_refund(tender.id)
+    assert world.contract.get_native_custody_summary()["conservation_ok"] is True
+    set_chain_time(world.vm, BASE_ISO)
+
+def test_72_mutually_released_tender_blocks_all_post_settlement_mutations(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    mock_audit(world.vm, compliance_bps=9000)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    world.vm.sender = world.alice
+    world.contract.propose_mutual_release(tender.id, 1, 60_000 * TPT)
+    world.vm.sender = world.bob
+    world.contract.propose_mutual_release(tender.id, 1, 60_000 * TPT)
+
+    sf = submit_bid(world.vm, world.contract, world.charlie, tender.id)
+    assert sf["soft_fail"] is True
+    with pytest.raises(Exception, match=r"\[EXPECTED\] tender is already settled"):
+        world.contract.settle_tender_award(tender.id)
+    with pytest.raises(Exception, match=r"\[EXPECTED\] tender is already settled"):
+        world.contract.propose_mutual_release(tender.id, 1, 10_000 * TPT)
+
+def test_73_zero_winner_tender_blocks_post_settlement_mutations(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    mock_audit(world.vm, supports_rfp=False, compliance_bps=0)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    world.contract.claim_zero_winner_tender_refund(tender.id)
+    with pytest.raises(Exception, match=r"\[EXPECTED\] tender is already settled"):
+        world.contract.settle_tender_award(tender.id)
+    set_chain_time(world.vm, BASE_ISO)
+
+def test_74_expired_tender_blocks_post_settlement_mutations(world, tender):
+    set_chain_time(world.vm, "2030-01-01T02:00:00Z")
+    world.vm.sender = world.alice
+    world.contract.claim_expired_tender_refund(tender.id)
+    sf = submit_bid(world.vm, world.contract, world.bob, tender.id)
+    assert sf["soft_fail"] is True
+    with pytest.raises(Exception, match=r"\[EXPECTED\] tender is already settled"):
+        world.contract.settle_tender_award(tender.id)
+    set_chain_time(world.vm, BASE_ISO)
+
+def test_75_mutual_release_rejects_disqualified_bid(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    mock_audit(world.vm, supports_rfp=False, compliance_bps=0)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    world.vm.sender = world.alice
+    with pytest.raises(Exception, match=r"\[EXPECTED\] disqualified bid cannot receive mutual release"):
+        world.contract.propose_mutual_release(tender.id, 1, 50_000 * TPT)
+
+# ---------------------------------------------------------------------------
+# 13. Steward v2 Regressions: Exact-Once Bond Settlement & Winner Replacement
+# ---------------------------------------------------------------------------
+
+def test_76_initial_disqualified_bid_slashes_bond_exact_once_no_double_slash_on_settle(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id, bid_amount_tpt=50_000 * TPT)
+    submit_bid(world.vm, world.contract, world.charlie, tender.id, bid_amount_tpt=70_000 * TPT)
+
+    # Bid 1 disqualified on initial audit -> bond slashed once to buyer (Alice)
+    mock_audit(world.vm, supports_rfp=False, compliance_bps=0)
+    b1 = world.contract.evaluate_vendor_bid(tender.id, 1)
+    assert b1["bond_settled"] is True
+    assert world.contract.get_refundable_balance(addr_hex(world.alice)) == DEFAULT_BID_BOND_GEN
+    assert world.contract.get_native_custody_summary()["active_bid_bonds"] == DEFAULT_BID_BOND_GEN
+
+    # Bid 2 qualified -> settles tender cleanly without touching Bid 1 bond again
+    mock_audit(world.vm, compliance_bps=9500)
+    world.contract.evaluate_vendor_bid(tender.id, 2)
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    world.contract.settle_tender_award(tender.id)
+
+    assert world.contract.get_refundable_balance(addr_hex(world.alice)) == DEFAULT_BID_BOND_GEN
+    assert world.contract.get_refundable_balance(addr_hex(world.bob)) == 0
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie)) == DEFAULT_BID_BOND_GEN
+    s = world.contract.get_native_custody_summary()
+    assert s["active_bid_bonds"] == 0 and s["conservation_ok"] is True
+    set_chain_time(world.vm, BASE_ISO)
+
+def test_77_winner_replacement_after_dismissed_challenge_settles_all_bonds_exact_once(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id, bid_amount_tpt=80_000 * TPT)
+    submit_bid(world.vm, world.contract, world.charlie, tender.id, bid_amount_tpt=60_000 * TPT)
+
+    # Bid 1 evaluated first (temp winner), challenged, challenge DISMISSED (Bob gets challenge bond, keeps bid bond locked)
+    mock_audit(world.vm, compliance_bps=9250)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    challenge_bid(world.vm, world.contract, world.alice, tender.id, 1)
+    mock_audit(world.vm, compliance_bps=9250, challenge_upheld=False)
+    b1_adj = world.contract.adjudicate_bid_challenge(tender.id, 1)
+    assert b1_adj["challenge_status"] == "DISMISSED"
+    assert b1_adj["bond_settled"] is False
+    assert b1_adj["challenge_bond_settled"] is True
+
+    # Cheaper Bid 2 now evaluated -> replaces Bid 1 as winner!
+    mock_audit(world.vm, compliance_bps=9500)
+    world.contract.evaluate_vendor_bid(tender.id, 2)
+    assert world.contract.get_tender(tender.id)["winning_bid_id"] == 2
+
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    res = world.contract.settle_tender_award(tender.id)
+    assert res["winning_bid_id"] == 2
+
+    # Bob receives dismissed challenge bond + own bid bond; Charlie receives own bid bond
+    assert world.contract.get_refundable_balance(addr_hex(world.bob)) == DEFAULT_CHALLENGE_BOND_GEN + DEFAULT_BID_BOND_GEN
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie)) == DEFAULT_BID_BOND_GEN
+    s = world.contract.get_native_custody_summary()
+    assert s["active_bid_bonds"] == 0 and s["active_challenge_bonds"] == 0 and s["conservation_ok"] is True
+    set_chain_time(world.vm, BASE_ISO)
+
+def test_78_upheld_challenge_promotes_runner_up_and_conserves_bonds(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id, bid_amount_tpt=55_000 * TPT)
+    submit_bid(world.vm, world.contract, world.charlie, tender.id, bid_amount_tpt=75_000 * TPT)
+    mock_audit(world.vm, compliance_bps=9000)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    mock_audit(world.vm, compliance_bps=9250)
+    world.contract.evaluate_vendor_bid(tender.id, 2)
+    assert world.contract.get_tender(tender.id)["winning_bid_id"] == 1
+
+    # Alice challenges Bid 1 -> upheld -> Bid 2 promoted to winner!
+    challenge_bid(world.vm, world.contract, world.alice, tender.id, 1)
+    mock_audit(world.vm, supports_rfp=False, compliance_bps=0, challenge_upheld=True)
+    world.contract.adjudicate_bid_challenge(tender.id, 1)
+    assert world.contract.get_tender(tender.id)["winning_bid_id"] == 2
+
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    res = world.contract.settle_tender_award(tender.id)
+    assert res["winning_bid_id"] == 2
+    assert world.contract.get_refundable_balance(addr_hex(world.alice)) == DEFAULT_CHALLENGE_BOND_GEN + DEFAULT_BID_BOND_GEN
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie)) == DEFAULT_BID_BOND_GEN
+    assert world.contract.get_native_custody_summary()["conservation_ok"] is True
+    set_chain_time(world.vm, BASE_ISO)
+
+def test_79_mutual_release_settles_all_competing_bid_bonds_exact_once(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id, bid_amount_tpt=70_000 * TPT)
+    submit_bid(world.vm, world.contract, world.charlie, tender.id, bid_amount_tpt=85_000 * TPT)
+    world.vm.sender = world.alice
+    world.contract.propose_mutual_release(tender.id, 1, 65_000 * TPT)
+    world.vm.sender = world.bob
+    world.contract.propose_mutual_release(tender.id, 1, 65_000 * TPT)
+
+    assert world.contract.get_refundable_balance(addr_hex(world.bob)) == DEFAULT_BID_BOND_GEN
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie)) == DEFAULT_BID_BOND_GEN
+    s = world.contract.get_native_custody_summary()
+    assert s["active_bid_bonds"] == 0 and s["conservation_ok"] is True
+
+def test_80_tie_break_prefers_higher_compliance_then_earlier_bid(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id, bid_amount_tpt=70_000 * TPT)
+    submit_bid(world.vm, world.contract, world.charlie, tender.id, bid_amount_tpt=70_000 * TPT)
+    mock_audit(world.vm, compliance_bps=8500)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    mock_audit(world.vm, compliance_bps=9500)
+    world.contract.evaluate_vendor_bid(tender.id, 2)
+    assert world.contract.get_tender(tender.id)["winning_bid_id"] == 2
+
+def test_81_zero_winner_settlement_after_eval_returns_remaining_remediation_bond(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id, bid_amount_tpt=70_000 * TPT)
+    mock_audit(world.vm, compliance_bps=7000)  # Below 8000 floor -> PARTIAL_REMEDIATION_HOLD
+    b = world.contract.evaluate_vendor_bid(tender.id, 1)
+    assert b["award_band"] == "PARTIAL_REMEDIATION_HOLD"
+    assert b["bond_settled"] is False
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    res = world.contract.settle_tender_award(tender.id)
+    assert res["status"] == "REFUNDABLE_ZERO_WINNERS"
+    assert world.contract.get_refundable_balance(addr_hex(world.bob)) == DEFAULT_BID_BOND_GEN
+    assert world.contract.get_native_custody_summary()["active_bid_bonds"] == 0
+    set_chain_time(world.vm, BASE_ISO)
+
+# ---------------------------------------------------------------------------
+# 14. Steward v2 Regressions: Submitted RFP Criteria, Challenge Reason & Counter-Evidence
+# ---------------------------------------------------------------------------
+
+def test_82_evaluate_prompt_injects_actual_submitted_rfp_criteria(world):
+    custom_title = "Quantum-Resistant HSM Key Custody Audit"
+    custom_spec = "Must support FIPS 140-3 Level 4 HSM modules and ML-KEM-1024 key encapsulation."
+    t = create_tender(world.vm, world.contract, world.alice, title=custom_title, rfp_spec=custom_spec, min_qual_bps=8500)
+    submit_bid(world.vm, world.contract, world.bob, t["tender_id"])
+
+    clear_mocks(world.vm)
+    world.vm.mock_web(r"https://.*", {"status": 200, "body": "FIPS 140-3 Level 4 ML-KEM-1024 full proposal conformance text."})
+    world.vm.mock_llm(r"(?s).*FIPS 140-3 Level 4 HSM modules and ML-KEM-1024.*Minimum Qualification BPS: 8500.*", "true|true|9500|Matches FIPS 140-3")
+    res = world.contract.evaluate_vendor_bid(t["tender_id"], 1)
+    assert res["award_band"] == "QUALIFIED_AWARD_ELIGIBLE"
+
+def test_83_adjudicate_prompt_uses_stored_reason_and_fetched_counter_evidence(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    reason_text = "Independent benchmark proves vendor throughput caps at 4k rps"
+    counter_url = "https://benchmarks.example.org/counter_report.md"
+    challenge_bid(world.vm, world.contract, world.charlie, tender.id, 1, reason=reason_text, counter_url=counter_url)
+
+    clear_mocks(world.vm)
+    world.vm.mock_web(r"https://raw\.githubusercontent\.com/.*", {"status": 200, "body": "Proposal claims geo-distributed 50k rps TLS 1.3 gateway cluster."})
+    world.vm.mock_web(r"https://benchmarks\.example\.org/.*", {"status": 200, "body": "VERIFIED_COUNTER_LOG: sustained throughput observed at 3900 rps only."})
+    world.vm.mock_llm(
+        r"(?s).*Stored Challenge Reason: Independent benchmark proves vendor throughput caps at 4k rps.*VERIFIED_COUNTER_LOG: sustained throughput observed at 3900 rps only.*",
+        "true|false|true|0|Upheld via live counter benchmark",
+    )
+    res = world.contract.adjudicate_bid_challenge(tender.id, 1)
+    assert res["challenge_status"] == "UPHELD"
+    assert res["status"] == "DISQUALIFIED"
+
+def test_84_adjudicate_fails_closed_when_counter_evidence_fetch_unavailable(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    challenge_bid(world.vm, world.contract, world.charlie, tender.id, 1, counter_url="https://broken.example.org/empty.md")
+
+    clear_mocks(world.vm)
+    world.vm.mock_web(r"https://raw\.githubusercontent\.com/.*", {"status": 200, "body": "Proposal claims geo-distributed 50k rps TLS 1.3 gateway cluster."})
+    world.vm.mock_web(r"https://broken\.example\.org/.*", {"status": 200, "body": "too short"})
+    res = world.contract.adjudicate_bid_challenge(tender.id, 1)
+    assert res["last_challenge_band"] == "EVIDENCE_UNAVAILABLE_FAIL_CLOSED"
+    assert res["challenge_status"] == "PENDING"
+    assert res["adjudicated"] is False
+
+# ---------------------------------------------------------------------------
+# 15. Steward v2 Regressions: Zero-Address Challenger & Fail-Closed Retries
+# ---------------------------------------------------------------------------
+
+def test_85_unchallenged_bid_defaults_has_challenge_false_and_zero_address(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    b = world.contract.get_bid(tender.id, 1)
+    assert b["has_challenge"] is False
+    assert b["challenger"] == "0x0000000000000000000000000000000000000000"
+    assert world.contract.get_refundable_balance("0x0000000000000000000000000000000000000000") == 0
+
+def test_86_adjudicate_rejects_zero_address_or_missing_challenge(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    with pytest.raises(Exception, match=r"\[EXPECTED\] bid has no valid non-zero challenger"):
+        world.contract.adjudicate_bid_challenge(tender.id, 1)
+
+def test_87_fail_closed_initial_audit_allows_clean_retry_after_source_recovers(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    clear_mocks(world.vm)
+    world.vm.mock_web(r"https://.*", {"status": 503, "body": "short"})
+    first = world.contract.evaluate_vendor_bid(tender.id, 1)
+    assert first["last_audit_band"] == "EVIDENCE_UNAVAILABLE_FAIL_CLOSED"
+    assert first["evaluated"] is False
+    assert first["bond_settled"] is False
+
+    # Retry succeeds once live fetch recovers!
+    mock_audit(world.vm, compliance_bps=9250)
+    second = world.contract.evaluate_vendor_bid(tender.id, 1)
+    assert second["evaluated"] is True
+    assert second["award_band"] == "QUALIFIED_AWARD_ELIGIBLE"
+    assert world.contract.get_tender(tender.id)["winning_bid_id"] == 1
+
+def test_88_fail_closed_challenge_allows_clean_retry_after_counter_evidence_recovers(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    challenge_bid(world.vm, world.contract, world.charlie, tender.id, 1)
+    clear_mocks(world.vm)
+    world.vm.mock_web(r"https://.*", {"status": 500, "body": "down"})
+    first = world.contract.adjudicate_bid_challenge(tender.id, 1)
+    assert first["last_challenge_band"] == "EVIDENCE_UNAVAILABLE_FAIL_CLOSED"
+    assert first["challenge_status"] == "PENDING"
+
+    mock_audit(world.vm, compliance_bps=9500, challenge_upheld=False)
+    second = world.contract.adjudicate_bid_challenge(tender.id, 1)
+    assert second["adjudicated"] is True
+    assert second["challenge_status"] == "DISMISSED"
+    assert world.contract.get_native_custody_summary()["active_challenge_bonds"] == 0
+
+def test_89_challenge_argument_order_validates_reason_and_https_counter_url(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    sf1 = challenge_bid(world.vm, world.contract, world.charlie, tender.id, 1, reason="ab", counter_url="https://w3.org/valid.md")
+    assert sf1["soft_fail"] is True and "reason" in sf1["reason"]
+    sf2 = challenge_bid(world.vm, world.contract, world.charlie, tender.id, 1, reason="Valid reason", counter_url="http://insecure.example.com/a.md")
+    assert sf2["soft_fail"] is True and "counter-evidence URL" in sf2["reason"]
+    assert world.contract.get_refundable_balance(addr_hex(world.charlie)) == 2 * DEFAULT_CHALLENGE_BOND_GEN
+
+def test_90_cannot_challenge_already_disqualified_bid(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    mock_audit(world.vm, supports_rfp=False, compliance_bps=0)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    sf = challenge_bid(world.vm, world.contract, world.charlie, tender.id, 1)
+    assert sf["soft_fail"] is True and "disqualified" in sf["reason"]
+
+def test_91_evaluated_qualified_bid_cannot_be_re_evaluated(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    mock_audit(world.vm, compliance_bps=9000)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    with pytest.raises(Exception, match=r"\[EXPECTED\] bid is already evaluated"):
+        world.contract.evaluate_vendor_bid(tender.id, 1)
+
+def test_92_250_bps_quantization_floors_scores_strictly(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    mock_audit(world.vm, compliance_bps=8249)
+    b = world.contract.evaluate_vendor_bid(tender.id, 1)
+    assert b["quantized_compliance_bps"] == 8000
+    assert b["award_band"] == "QUALIFIED_AWARD_ELIGIBLE"
+
+def test_93_mutual_release_rejects_out_of_range_payout(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    world.vm.sender = world.alice
+    with pytest.raises(Exception, match=r"\[EXPECTED\] agreed payout out of range"):
+        world.contract.propose_mutual_release(tender.id, 1, DEFAULT_MAX_BUDGET + 1)
+
+def test_94_mutual_release_bid_id_mismatch_blocks_settlement(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    world.vm.sender = world.alice
+    world.contract.propose_mutual_release(tender.id, 1, 50_000 * TPT)
+    world.vm.sender = world.bob
+    r = world.contract.propose_mutual_release(tender.id, 2, 50_000 * TPT)
+    assert r["settled"] is False and "mismatch" in r.get("reason", "")
+
+def test_95_settle_reverts_when_bid_stuck_in_fail_closed(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    clear_mocks(world.vm)
+    world.vm.mock_web(r"https://.*", {"status": 500, "body": "down"})
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    with pytest.raises(Exception, match=r"\[EXPECTED\] all competing bids must be evaluated"):
+        world.contract.settle_tender_award(tender.id)
+    set_chain_time(world.vm, BASE_ISO)
+
+def test_96_zero_winner_refund_reverts_if_competing_bid_unevaluated(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id)
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    with pytest.raises(Exception, match=r"\[EXPECTED\] all competing bids must be evaluated"):
+        world.contract.claim_zero_winner_tender_refund(tender.id)
+    set_chain_time(world.vm, BASE_ISO)
+
+def test_97_governance_boundary_reports_v2_and_zero_admin(world):
+    gb = world.contract.get_governance_boundary()
+    assert gb["has_owner"] is False and gb["has_admin"] is False and gb["version"] == "2.0.0"
+
+def test_98_full_multi_bid_challenge_replacement_0_wei_residue(world, tender):
+    submit_bid(world.vm, world.contract, world.bob, tender.id, bid_amount_tpt=75_000 * TPT)
+    submit_bid(world.vm, world.contract, world.charlie, tender.id, bid_amount_tpt=65_000 * TPT)
+    mock_audit(world.vm, compliance_bps=9250)
+    world.contract.evaluate_vendor_bid(tender.id, 1)
+    mock_audit(world.vm, compliance_bps=9500)
+    world.contract.evaluate_vendor_bid(tender.id, 2)
+    challenge_bid(world.vm, world.contract, world.alice, tender.id, 2)
+    mock_audit(world.vm, supports_rfp=False, compliance_bps=0, challenge_upheld=True)
+    world.contract.adjudicate_bid_challenge(tender.id, 2)
+    assert world.contract.get_tender(tender.id)["winning_bid_id"] == 1
+    set_chain_time(world.vm, "2030-01-01T04:00:00Z")
+    res = world.contract.settle_tender_award(tender.id)
+    assert res["winning_bid_id"] == 1
+    for acct in (world.alice, world.bob):
+        if world.contract.get_refundable_balance(addr_hex(acct)) > 0:
+            world.vm.sender = acct
+            world.contract.claim_refundable_balance()
+    s = world.contract.get_native_custody_summary()
+    assert s["native_custody_balance"] == 0 and s["conservation_ok"] is True
+    set_chain_time(world.vm, BASE_ISO)
+

@@ -229,7 +229,7 @@ export const App: React.FC = () => {
       const txHash = await client.writeContract({
         address: CONTRACT_ADDRESS,
         functionName: "challenge_vendor_bid_payable",
-        args: [tenderId, bidId, evidenceUrl, reason],
+        args: [tenderId, bidId, reason, evidenceUrl],
         value: bondWei,
       });
       setChallengeTarget(null);
@@ -296,7 +296,7 @@ export const App: React.FC = () => {
       const client = getAuthenticatedClient(account);
       const txHash = await client.writeContract({
         address: CONTRACT_ADDRESS,
-        functionName: "finalize_tender_award",
+        functionName: "settle_tender_award",
         args: [tender.tender_id],
         value: 0n,
       });
@@ -331,20 +331,18 @@ export const App: React.FC = () => {
   };
 
   // Mutual Co-Sign Settlement
-  const handleProposeMutualRelease = async (tenderId: number, payoutBps: number) => {
+  const handleProposeMutualRelease = async (tenderId: number, bidId: number, agreedPayoutTpt: number) => {
     if (!account) return;
     setIsProcessing(true);
     try {
       const client = getAuthenticatedClient(account);
-      const isBuyer = role === "Buyer";
-      const fn = isBuyer ? "approve_tender_payout_buyer" : "approve_tender_payout_vendor";
       const txHash = await client.writeContract({
         address: CONTRACT_ADDRESS,
-        functionName: fn,
-        args: [tenderId, payoutBps],
+        functionName: "propose_mutual_release",
+        args: [tenderId, bidId, agreedPayoutTpt],
         value: 0n,
       });
-      showToast(`Co-sign approval recorded (${payoutBps / 100}%)`, "success", txHash);
+      showToast(`Co-sign mutual release submitted for Bid #${bidId}`, "success", txHash);
       setTimeout(refreshLedger, 5000);
     } catch (err: any) {
       showToast(err?.message || "Co-sign failed", "error");
@@ -354,8 +352,8 @@ export const App: React.FC = () => {
   };
 
   const filteredTenders = tenders.filter((t) => {
-    if (filterTab === "open") return t.status === "ACTIVE";
-    if (filterTab === "awarded") return t.status === "AWARDED";
+    if (filterTab === "open") return t.status === "OPEN" || t.status === "CHALLENGED";
+    if (filterTab === "awarded") return ["AWARDED", "MUTUALLY_RELEASED", "REFUNDABLE_ZERO_WINNERS", "EXPIRED_REFUNDED"].includes(t.status);
     if (filterTab === "my") {
       const myAddr = account?.address?.toLowerCase();
       return (

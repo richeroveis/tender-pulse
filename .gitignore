@@ -18,3 +18,4 @@ build/
 # Whitelist demo videos
 !docs/demo-video-subtitled.mp4
 !frontend/public/demo-video-subtitled.mp4
+.venv-deploy/

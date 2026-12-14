@@ -134,12 +134,16 @@ def mock_audit(
     body: str | None = None,
     url_pattern: str = r"https://.*",
     clear_existing: bool = True,
+    challenge_upheld: bool | None = None,
 ) -> None:
     if clear_existing:
         clear_mocks(direct_vm)
     direct_vm.mock_web(url_pattern, {"status": 200, "body": body or DEFAULT_PROPOSAL_BODY})
-    payload = f"{'true' if provenance_valid else 'false'}|{'true' if supports_rfp else 'false'}|{compliance_bps}|{summary}"
-    direct_vm.mock_llm(r"(?s).*AI Public Procurement Auditor.*", payload)
+    pv = "true" if provenance_valid else "false"
+    sr = "true" if supports_rfp else "false"
+    up = ("true" if challenge_upheld else "false") if challenge_upheld is not None else ("true" if (not provenance_valid or not supports_rfp) else "false")
+    direct_vm.mock_llm(r"(?s).*AI Public Procurement Auditor.*", f"{pv}|{sr}|{compliance_bps}|{summary}")
+    direct_vm.mock_llm(r"(?s).*AI Public Procurement Challenge Adjudicator.*", f"{pv}|{sr}|{up}|{compliance_bps}|{summary}")
 
 @pytest.fixture
 def world(direct_vm, direct_deploy, direct_alice, direct_bob, direct_charlie):
